@@ -248,6 +248,39 @@ extension APIManager where T: KoboldAPIBase {
         }
         return await api.sendMessage(builder: builder)
     }
+
+    public func sendMessage(builder: KoboldChatRequestBuilder) async -> Result<ModelResponse, APIError> {
+        guard let api = api as? KoboldAPI else {
+            return .failure(.invalidService)
+        }
+        return await api.sendMessage(builder: builder)
+    }
+
+    public func streamMessage(builder: KoboldChatRequestBuilder) -> AsyncStream<
+        Result<ModelResponse, APIError>
+    > {
+        guard let api = api as? KoboldAPI else {
+            return AsyncStream { continuation in
+                continuation.yield(.failure(.invalidService))
+                continuation.finish()
+            }
+        }
+        return api.streamMessage(builder: builder)
+    }
+
+    public func streamMessage(
+        builder: KoboldChatRequestBuilder,
+        timeoutInterval: TimeInterval
+    ) -> AsyncStream<Result<ModelResponse, APIError>> {
+        guard var api = api as? KoboldAPI else {
+            return AsyncStream { continuation in
+                continuation.yield(.failure(.invalidService))
+                continuation.finish()
+            }
+        }
+        api.timeoutInterval = timeoutInterval
+        return api.streamMessage(builder: builder)
+    }
 }
 
 public protocol ResponseModel {

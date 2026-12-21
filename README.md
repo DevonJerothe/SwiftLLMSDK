@@ -217,7 +217,26 @@ let history: [RequestBodyMessages] = [
 ]
 ```
 
-For KoboldCPP, pass `ChatCompletionRequestBuilder` to `APIManager<KoboldAPI>`. The SDK routes it to `/v1/chat/completions`. Existing `KoboldRequestBuilder` requests continue to use KoboldCPP's text-generation endpoints. Tool support still depends on the loaded model and KoboldCPP chat template.
+For KoboldCPP, pass `KoboldChatRequestBuilder` (or `ChatCompletionRequestBuilder`) to `APIManager<KoboldAPI>`. The SDK routes it to `/v1/chat/completions`. Existing `KoboldRequestBuilder` requests continue to use KoboldCPP's text-generation endpoints. Tool support still depends on the loaded model and KoboldCPP chat template.
+
+#### KoboldCPP: text vs. chat completion
+
+`KoboldChatRequestBuilder` uses the same sampler fields and defaults as `KoboldRequestBuilder` (`rep_pen`, `tfs`, `typical`, `sampler_order`, `banned_tokens`, ...), so chat mode generates with the same settings as text mode. The only difference is how the prompt is supplied: messages instead of a raw `prompt` string. KoboldCPP applies the loaded model's chat template. `promptTemplate`, `memory`, and character fields are sent as system messages.
+
+To switch modes without duplicating sampler settings, build the chat request from a text builder:
+
+```swift
+let textBuilder = KoboldRequestBuilder(prompt: prompt, memory: memory, temperature: 0.8, minP: 0.05)
+
+let result: Result<ModelResponse, APIError>
+switch completionMode {
+case .text:
+    result = await apiManager.sendMessage(builder: textBuilder)
+case .chat:
+    let chatBuilder = KoboldChatRequestBuilder(messages: messages, samplersFrom: textBuilder)
+    result = await apiManager.sendMessage(builder: chatBuilder)
+}
+```
 
 During streaming, `ModelResponse.toolCalls` contains accumulated snapshots and `deltaToolCalls` contains only the current fragments. Execute calls only from the final response where `streaming == false`; function arguments may be split across several events.
 
@@ -480,9 +499,11 @@ Generic manager for handling API calls to different LLM services.
 - `sendMessage(builder: OpenRouterRequestBuilder) async -> Result<ModelResponse, APIError>`
 - `sendMessage(builder: ChatCompletionRequestBuilder) async -> Result<ModelResponse, APIError>`
 - `sendMessage(builder: KoboldRequestBuilder) async -> Result<ModelResponse, APIError>`
+- `sendMessage(builder: KoboldChatRequestBuilder) async -> Result<ModelResponse, APIError>`
 - `streamMessage(builder: OpenRouterRequestBuilder) -> AsyncStream<Result<ModelResponse, APIError>>`
 - `streamMessage(builder: ChatCompletionRequestBuilder) -> AsyncStream<Result<ModelResponse, APIError>>`
 - `streamMessage(builder: KoboldRequestBuilder) -> AsyncStream<Result<ModelResponse, APIError>>`
+- `streamMessage(builder: KoboldChatRequestBuilder) -> AsyncStream<Result<ModelResponse, APIError>>`
 - `checkConnection() async -> Result<ConnectionCheckResult, APIError>`
 - `connect() async -> Result<String, APIError>` (convenience wrapper over `checkConnection()`)
 - `getAvailableModels() async -> Result<[OpenRouterModel], APIError>` (OpenRouter)
@@ -507,6 +528,8 @@ Connection check details returned by `checkConnection()`.
   - Fields include `model`, `messages`, `stop`, `temperature`, `topP`, `maxTokens`, `frequencyPenalty`, `presencePenalty`, `stream`, optional `reasoningEffort`, and optional system/character fields.
 - `KoboldRequestBuilder`: Build text-generation requests for KoboldCPP.
   - Fields include `prompt`, `memory`, `maxContextLength`, `maxLength`, `temperature`, `tfs`, `topA`, `topK`, `topP`, `minP`, `typical`, `repetitionPenalty`, `repetitionRange`, `repetitionSlope`, `stopSequence`, `trimStop`, `samplerOrder`, `promptTemplate`.
+- `KoboldChatRequestBuilder`: Build chat-completion requests for KoboldCPP with the same sampler fields as `KoboldRequestBuilder`.
+  - Takes `messages` in place of `prompt`, plus optional `tools`, `toolChoice`, `parallelToolCalls`, and character fields. `init(messages:samplersFrom:)` copies settings from a `KoboldRequestBuilder`.
 
 Compatibility: The legacy `RequestBodyBuilder` remains available but new code should prefer provider-specific builders.
 

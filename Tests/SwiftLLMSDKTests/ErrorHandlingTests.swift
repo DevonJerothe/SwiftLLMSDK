@@ -488,6 +488,212 @@ import Testing
     #expect(!check.isChatReady)
 }
 
+@Test func koboldChatBuilderUsesOpenAICompatibleEndpoint() async throws {
+    let endpoint = "http://localhost:5002/v1/chat/completions"
+    let session = MockURLProtocol.makeSession(key: endpoint) { request in
+        #expect(request.url?.path == "/v1/chat/completions")
+
+        let bodyData = try #require(requestBodyData(for: request))
+        let json = try #require(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+        #expect((json["tools"] as? [[String: Any]])?.count == 1)
+
+        let response = try mockResponse(
+            for: request,
+            statusCode: 200,
+            contentType: "application/json"
+        )
+        let data = Data("""
+        {
+          "choices": [{
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [{
+                "id": "call_kobold",
+                "type": "function",
+                "function": {"name":"update_character","arguments":"{}"}
+              }]
+            },
+            "finish_reason": "tool_calls"
+          }]
+        }
+        """.utf8)
+        return (response, data)
+    }
+
+    let api = KoboldAPI(urlSession: session, host: "localhost", port: 5002)
+    let builder = ChatCompletionRequestBuilder(
+        model: "koboldcpp",
+        messages: [RequestBodyMessages(role: .user, message: "Create a character")],
+        tools: [ToolDefinition(function: FunctionDefinition(name: "update_character"))]
+    )
+
+    let result = await APIManager(forService: api).sendMessage(builder: builder)
+    guard case .success(let response) = result else {
+        Issue.record("Expected successful Kobold chat response, got \(result)")
+        return
+    }
+
+    #expect(response.finishReason == "tool_calls")
+    #expect(response.toolCalls?.first?.id == "call_kobold")
+}
+
+@Test func koboldChatStreamAccumulatesParallelToolCallFragments() async throws {
+    let endpoint = "http://localhost:5003/v1/chat/completions"
+    let streamBody = """
+    data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"update_character","arguments":"{\\"na"}},{"index":1,"id":"call_2","type":"function","function":{"name":"add_lore","arguments":"{\\"ti"}}]}}]}
+    data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"tle\\":\\"Harbor\\"}"}},{"index":0,"function":{"arguments":"me\\":\\"Mara\\"}"}}]},"finish_reason":"tool_calls"}]}
+    data: [DONE]
+
+    """
+    let session = MockURLProtocol.makeSession(key: endpoint) { request in
+        #expect(request.url?.path == "/v1/chat/completions")
+        let body = try #require(requestBodyData(for: request))
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["stream"] as? Bool == true)
+
+        let response = try mockResponse(
+            for: request,
+            statusCode: 200,
+            contentType: "text/event-stream"
+        )
+        return (response, Data(streamBody.utf8))
+    }
+
+    let api = KoboldAPI(urlSession: session, host: "localhost", port: 5003)
+    let builder = ChatCompletionRequestBuilder(
+        model: "koboldcpp",
+        messages: [RequestBodyMessages(role: .user, message: "Create a character")],
+        tools: [ToolDefinition(function: FunctionDefinition(name: "update_character"))]
+    )
+
+    let results = await collect(api.streamMessage(builder: builder))
+    #expect(results.count == 3)
+
+    guard case .success(let final) = results.last else {
+        Issue.record("Expected a final streamed response")
+        return
+    }
+    #expect(final.streaming == false)
+    #expect(final.finishReason == "tool_calls")
+    #expect(final.toolCalls?.count == 2)
+    #expect(final.toolCalls?[0].function.arguments == #"{"name":"Mara"}"#)
+    #expect(final.toolCalls?[1].function.arguments == #"{"title":"Harbor"}"#)
+}
+
+@Test func koboldChatBuilderCopiesTextSamplersAndSendsNativeKeys() async throws {
+    let endpoint = "http://localhost:5004/v1/chat/completions"
+    let session = MockURLProtocol.makeSession(key: endpoint) { request in
+        #expect(request.url?.path == "/v1/chat/completions")
+
+        let bodyData = try #require(requestBodyData(for: request))
+        let json = try #require(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+        #expect(json["max_tokens"] as? Int == 300)
+        #expect(json["max_context_length"] as? Int == 8192)
+        #expect(json["temperature"] as? Double == 0.8)
+        #expect(json["min_p"] as? Double == 0.05)
+        #expect(json["top_k"] as? Double == 40)
+        #expect(json["rep_pen"] as? Double == 1.1)
+        #expect(json["rep_pen_range"] as? Int == 512)
+        #expect(json["rep_pen_slope"] as? Double == 0.5)
+        #expect(json["tfs"] as? Int == 1)
+        #expect(json["typical"] as? Int == 1)
+        #expect(json["sampler_order"] as? [Int] == [6, 0, 1, 3, 4, 2, 5])
+        #expect(json["stop"] as? [String] == ["\nUser:"])
+        #expect(json["trim_stop"] as? Bool == true)
+        #expect(json["banned_tokens"] as? [String] == ["shivers"])
+        #expect(json["prompt"] == nil)
+        #expect(json["memory"] == nil)
+
+        let messages = try #require(json["messages"] as? [[String: Any]])
+        #expect(messages.map { $0["role"] as? String } == ["system", "system", "user"])
+        #expect(messages[0]["content"] as? String == "You are a narrator.")
+        #expect(messages[1]["content"] as? String == "Mara is a sailor.")
+        #expect(messages[2]["content"] as? String == "Hello")
+
+        let response = try mockResponse(
+            for: request,
+            statusCode: 200,
+            contentType: "application/json"
+        )
+        let data = Data("""
+        {
+          "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "Ahoy!"},
+            "finish_reason": "stop"
+          }]
+        }
+        """.utf8)
+        return (response, data)
+    }
+
+    let textBuilder = KoboldRequestBuilder(
+        prompt: "ignored in chat mode",
+        memory: "Mara is a sailor.",
+        maxContextLength: 8192,
+        maxLength: 300,
+        temperature: 0.8,
+        topK: 40,
+        minP: 0.05,
+        repetitionPenalty: 1.1,
+        repetitionRange: 512,
+        repetitionSlope: 0.5,
+        stopSequence: ["\nUser:"],
+        promptTemplate: "You are a narrator.",
+        bannedTokens: ["shivers"]
+    )
+    let builder = KoboldChatRequestBuilder(
+        messages: [RequestBodyMessages(role: .user, message: "Hello")],
+        samplersFrom: textBuilder
+    )
+
+    let api = KoboldAPI(urlSession: session, host: "localhost", port: 5004)
+    let result = await APIManager(forService: api).sendMessage(builder: builder)
+    guard case .success(let response) = result else {
+        Issue.record("Expected successful Kobold chat response, got \(result)")
+        return
+    }
+    #expect(response.text == "Ahoy!")
+}
+
+@Test func koboldChatBuilderStreamsFromChatEndpoint() async throws {
+    let endpoint = "http://localhost:5005/v1/chat/completions"
+    let streamBody = """
+    data: {"choices":[{"delta":{"role":"assistant","content":"Ah"}}]}
+    data: {"choices":[{"delta":{"content":"oy"},"finish_reason":"stop"}]}
+    data: [DONE]
+
+    """
+    let session = MockURLProtocol.makeSession(key: endpoint) { request in
+        let body = try #require(requestBodyData(for: request))
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["stream"] as? Bool == true)
+        #expect(json["rep_pen"] != nil)
+
+        let response = try mockResponse(
+            for: request,
+            statusCode: 200,
+            contentType: "text/event-stream"
+        )
+        return (response, Data(streamBody.utf8))
+    }
+
+    let api = KoboldAPI(urlSession: session, host: "localhost", port: 5005)
+    let builder = KoboldChatRequestBuilder(
+        messages: [RequestBodyMessages(role: .user, message: "Hello")]
+    )
+
+    let results = await collect(APIManager(forService: api).streamMessage(builder: builder))
+    guard case .success(let final) = results.last else {
+        Issue.record("Expected a final streamed response")
+        return
+    }
+    #expect(final.streaming == false)
+    #expect(final.text == "Ahoy")
+}
+
 private func collect(_ stream: AsyncStream<Result<ModelResponse, APIError>>) async -> [Result<ModelResponse, APIError>] {
     var results: [Result<ModelResponse, APIError>] = []
     for await result in stream {

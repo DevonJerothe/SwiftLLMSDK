@@ -170,6 +170,76 @@ struct ChatView: View {
 
 NOTE: Streaming with koboldCPP uses the same manager method, simply pass the correct request builder.
 
+### Tool and Function Calling
+
+Function calling uses the modern chat-completion `tools` and `tool_calls` format. The SDK returns requested calls to the app; it does not execute them.
+
+```swift
+let updateCharacter = ToolDefinition(function: FunctionDefinition(
+    name: "update_character",
+    description: "Update fields on the current character draft.",
+    parameters: .object([
+        "type": .string("object"),
+        "properties": .object([
+            "name": .object(["type": .string("string")]),
+            "description": .object(["type": .string("string")])
+        ])
+    ])
+))
+
+let builder = ChatCompletionRequestBuilder(
+    model: "gpt-4o-mini",
+    messages: [RequestBodyMessages(role: .user, message: "Create a space pirate")],
+    tools: [updateCharacter],
+    toolChoice: .auto
+)
+
+let result = await apiManager.sendMessage(builder: builder)
+if case .success(let response) = result {
+    for call in response.toolCalls ?? [] {
+        guard call.function.name == "update_character" else { continue }
+        // Validate and execute call.function.arguments in the app.
+    }
+}
+```
+
+After executing a call, include both the assistant's tool-call message and the corresponding tool result in the next request:
+
+```swift
+let history: [RequestBodyMessages] = [
+    RequestBodyMessages(role: .assistant, content: nil, toolCalls: response.toolCalls),
+    RequestBodyMessages(
+        role: .tool,
+        content: .string(#"{"updated":true}"#),
+        toolCallID: response.toolCalls?.first?.id,
+        name: response.toolCalls?.first?.function.name
+    )
+]
+```
+
+For KoboldCPP, pass `KoboldChatRequestBuilder` (or `ChatCompletionRequestBuilder`) to `APIManager<KoboldAPI>`. The SDK routes it to `/v1/chat/completions`. Existing `KoboldRequestBuilder` requests continue to use KoboldCPP's text-generation endpoints. Tool support still depends on the loaded model and KoboldCPP chat template.
+
+#### KoboldCPP: text vs. chat completion
+
+`KoboldChatRequestBuilder` uses the same sampler fields and defaults as `KoboldRequestBuilder` (`rep_pen`, `tfs`, `typical`, `sampler_order`, `banned_tokens`, ...), so chat mode generates with the same settings as text mode. The only difference is how the prompt is supplied: messages instead of a raw `prompt` string. KoboldCPP applies the loaded model's chat template. `promptTemplate`, `memory`, and character fields are sent as system messages.
+
+To switch modes without duplicating sampler settings, build the chat request from a text builder:
+
+```swift
+let textBuilder = KoboldRequestBuilder(prompt: prompt, memory: memory, temperature: 0.8, minP: 0.05)
+
+let result: Result<ModelResponse, APIError>
+switch completionMode {
+case .text:
+    result = await apiManager.sendMessage(builder: textBuilder)
+case .chat:
+    let chatBuilder = KoboldChatRequestBuilder(messages: messages, samplersFrom: textBuilder)
+    result = await apiManager.sendMessage(builder: chatBuilder)
+}
+```
+
+During streaming, `ModelResponse.toolCalls` contains accumulated snapshots and `deltaToolCalls` contains only the current fragments. Execute calls only from the final response where `streaming == false`; function arguments may be split across several events.
+
 ### Basic KoboldCPP Usage
 
 ```swift
@@ -429,9 +499,11 @@ Generic manager for handling API calls to different LLM services.
 - `sendMessage(builder: OpenRouterRequestBuilder) async -> Result<ModelResponse, APIError>`
 - `sendMessage(builder: ChatCompletionRequestBuilder) async -> Result<ModelResponse, APIError>`
 - `sendMessage(builder: KoboldRequestBuilder) async -> Result<ModelResponse, APIError>`
+- `sendMessage(builder: KoboldChatRequestBuilder) async -> Result<ModelResponse, APIError>`
 - `streamMessage(builder: OpenRouterRequestBuilder) -> AsyncStream<Result<ModelResponse, APIError>>`
 - `streamMessage(builder: ChatCompletionRequestBuilder) -> AsyncStream<Result<ModelResponse, APIError>>`
 - `streamMessage(builder: KoboldRequestBuilder) -> AsyncStream<Result<ModelResponse, APIError>>`
+- `streamMessage(builder: KoboldChatRequestBuilder) -> AsyncStream<Result<ModelResponse, APIError>>`
 - `checkConnection() async -> Result<ConnectionCheckResult, APIError>`
 - `connect() async -> Result<String, APIError>` (convenience wrapper over `checkConnection()`)
 - `getAvailableModels() async -> Result<[OpenRouterModel], APIError>` (OpenRouter)
@@ -456,6 +528,8 @@ Connection check details returned by `checkConnection()`.
   - Fields include `model`, `messages`, `stop`, `temperature`, `topP`, `maxTokens`, `frequencyPenalty`, `presencePenalty`, `stream`, optional `reasoningEffort`, and optional system/character fields.
 - `KoboldRequestBuilder`: Build text-generation requests for KoboldCPP.
   - Fields include `prompt`, `memory`, `maxContextLength`, `maxLength`, `temperature`, `tfs`, `topA`, `topK`, `topP`, `minP`, `typical`, `repetitionPenalty`, `repetitionRange`, `repetitionSlope`, `stopSequence`, `trimStop`, `samplerOrder`, `promptTemplate`.
+- `KoboldChatRequestBuilder`: Build chat-completion requests for KoboldCPP with the same sampler fields as `KoboldRequestBuilder`.
+  - Takes `messages` in place of `prompt`, plus optional `tools`, `toolChoice`, `parallelToolCalls`, and character fields. `init(messages:samplersFrom:)` copies settings from a `KoboldRequestBuilder`.
 
 Compatibility: The legacy `RequestBodyBuilder` remains available but new code should prefer provider-specific builders.
 

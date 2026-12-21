@@ -89,6 +89,56 @@ public struct KoboldAPI: LanguageModelService, KoboldAPIBase {
         )
     }
 
+    /// Uses KoboldCPP's OpenAI-compatible endpoint for structured chat and
+    /// tool-calling requests.
+    public func streamMessage(builder: ChatCompletionRequestBuilder) -> AsyncStream<Result<ModelResponse, APIError>> {
+        var requestBuilder = builder
+        requestBuilder.stream = true
+        let requestModel = requestBuilder.build()
+        return streamChatCompletion(requestBody: requestModel.toJSON().data(using: .utf8))
+    }
+
+    /// Streams a chat completion using KoboldCPP's native sampler settings.
+    public func streamMessage(builder: KoboldChatRequestBuilder) -> AsyncStream<Result<ModelResponse, APIError>> {
+        var requestBuilder = builder
+        requestBuilder.stream = true
+        let requestModel = requestBuilder.build()
+        return streamChatCompletion(requestBody: requestModel.toJSON().data(using: .utf8))
+    }
+
+    /// Sends a chat completion using KoboldCPP's native sampler settings.
+    public func sendMessage(builder: KoboldChatRequestBuilder) async -> Result<ModelResponse, APIError> {
+        let request = builder.build()
+        return await sendChatCompletion(requestBody: request.toJSON().data(using: .utf8))
+    }
+
+    private func streamChatCompletion(requestBody: Data?) -> AsyncStream<Result<ModelResponse, APIError>> {
+        sendStreamedRequest(
+            provider: .kobold,
+            path: "/v1/chat/completions",
+            method: "POST",
+            requestBody: requestBody,
+            wireFormat: .chatCompletions
+        )
+    }
+
+    private func sendChatCompletion(requestBody: Data?) async -> Result<ModelResponse, APIError> {
+        let result = await sendRequest(
+            for: ChatCompletionResponse.self,
+            provider: .kobold,
+            path: "/v1/chat/completions",
+            method: "POST",
+            requestBody: requestBody
+        )
+
+        switch result {
+        case .success(let response):
+            return .success(response.toModelResponse())
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
     public func sendMessage(promptModel: RequestBodyBuilder) async -> Result<ModelResponse, APIError> {
         let koboldRequest = promptModel.buildKoboldBody()
         let koboldRequestData = koboldRequest.toJSON().data(using: .utf8)
@@ -122,5 +172,13 @@ public struct KoboldAPI: LanguageModelService, KoboldAPIBase {
         case .failure(let error):
             return .failure(error)
         }
+    }
+
+    /// Uses KoboldCPP's OpenAI-compatible endpoint for structured chat and
+    /// tool-calling requests. Raw prompt requests continue to use
+    /// `KoboldRequestBuilder` and `/api/v1/generate`.
+    public func sendMessage(builder: ChatCompletionRequestBuilder) async -> Result<ModelResponse, APIError> {
+        let request = builder.build()
+        return await sendChatCompletion(requestBody: request.toJSON().data(using: .utf8))
     }
 }

@@ -488,6 +488,37 @@ import Testing
     #expect(!check.isChatReady)
 }
 
+@Test func koboldAbortGenerationPostsToAbortEndpoint() async throws {
+    let endpoint = "http://localhost:5003/api/extra/abort"
+    let session = MockURLProtocol.makeSession(key: endpoint) { request in
+        #expect(request.url?.path == "/api/extra/abort")
+        #expect(request.httpMethod == "POST")
+
+        let response = try mockResponse(
+            for: request,
+            statusCode: 200,
+            contentType: "application/json"
+        )
+        return (response, Data(#"{ "success": "true", "done": "true" }"#.utf8))
+    }
+
+    let api = KoboldAPI(urlSession: session, host: "localhost", port: 5003)
+    let manager = APIManager(forService: api)
+
+    let result = await manager.abortGeneration()
+
+    guard case .success = result else {
+        Issue.record("Expected successful abort, got \(result)")
+        return
+    }
+}
+
+@Test func cancelledTransportErrorIsReportedAsCancellation() {
+    let error = LLMErrorParser.transportError(provider: .kobold, error: CancellationError())
+    #expect(error.source == .cancellation)
+    #expect(error.category == .cancelled)
+}
+
 @Test func koboldChatBuilderUsesOpenAICompatibleEndpoint() async throws {
     let endpoint = "http://localhost:5002/v1/chat/completions"
     let session = MockURLProtocol.makeSession(key: endpoint) { request in

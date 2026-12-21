@@ -180,6 +180,15 @@ extension APIManager where T: KoboldAPIBase {
         }
     }
 
+    /// Stops the generation currently running on the KoboldCPP server.
+    public func abortGeneration() async -> Result<Void, APIError> {
+        guard let api = api as? KoboldAPI else {
+            return .failure(.invalidService)
+        }
+
+        return await api.abortGeneration()
+    }
+
     public func countTokens(text: String) async -> Result<Int, APIError> {
         guard let api = api as? KoboldAPI else {
             return .failure(.invalidService)

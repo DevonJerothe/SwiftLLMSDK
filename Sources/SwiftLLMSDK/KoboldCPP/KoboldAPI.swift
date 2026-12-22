@@ -53,6 +53,18 @@ public struct KoboldAPI: LanguageModelService, KoboldAPIBase {
         }
     }
 
+    /// Asks KoboldCPP to stop the generation currently in progress
+    /// (`POST /api/extra/abort`). Cancelling a client-side stream only closes the
+    /// connection; this also stops the server from continuing to generate.
+    public func abortGeneration() async -> Result<Void, APIError> {
+        await sendRequestIgnoringBody(
+            provider: .kobold,
+            path: "/api/extra/abort",
+            method: "POST",
+            requestBody: Data("{}".utf8)
+        )
+    }
+
     public func countTokens(text: String) async -> Result<Int, APIError> {
         let requestBody = [
             "prompt": text

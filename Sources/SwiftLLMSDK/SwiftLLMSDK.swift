@@ -39,7 +39,7 @@ extension LanguageModelService {
         let requestMethod = method
         let requestURL = baseURL
 
-        Task(priority: .medium) {
+        let streamTask = Task(priority: .medium) {
             do {
                 var request = URLRequest(url: requestURL, timeoutInterval: timeout)
                 request.httpMethod = requestMethod
@@ -255,12 +255,64 @@ extension LanguageModelService {
                     continuation.finish()
                 }
             } catch {
-                continuation.yield(.failure(.llmError(LLMErrorParser.transportError(provider: provider, error: error))))
+                // Cancellation (consumer stopped listening or the task was cancelled)
+                // is surfaced through `LLMErrorParser.transportError` as a
+                // `.cancellation` / `.cancelled` error so callers can tell it apart
+                // from real failures.
+                let llmError = Task.isCancelled
+                    ? LLMErrorParser.transportError(provider: provider, error: CancellationError())
+                    : LLMErrorParser.transportError(provider: provider, error: error)
+                continuation.yield(.failure(.llmError(llmError)))
                 continuation.finish()
             }
         }
 
+        // Cancel the underlying network request when the consumer stops iterating
+        // (e.g. the consuming task is cancelled or the stream is deallocated).
+        continuation.onTermination = { termination in
+            if case .cancelled = termination {
+                streamTask.cancel()
+            }
+        }
+
         return stream
+    }
+
+    /// Sends a request and only validates the HTTP status code, ignoring the body.
+    func sendRequestIgnoringBody(
+        provider: LLMProvider,
+        path: String,
+        method: String,
+        requestBody: Data? = nil
+    ) async -> Result<Void, APIError> {
+        guard let url = URL(string: baseURL + path) else {
+            return .failure(.invalidURL)
+        }
+
+        var request = URLRequest(url: url, timeoutInterval: timeoutInterval)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let apiKey {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = requestBody
+
+        do {
+            let (data, response) = try await urlSession.data(for: request)
+            guard let httpResponse = response as? HTTPURLResponse else {
+                return .failure(.invalidResponse)
+            }
+            guard (200...299).contains(httpResponse.statusCode) else {
+                return .failure(.llmError(LLMErrorParser.parseHTTPError(
+                    provider: provider,
+                    statusCode: httpResponse.statusCode,
+                    data: data
+                )))
+            }
+            return .success(())
+        } catch {
+            return .failure(.llmError(LLMErrorParser.transportError(provider: provider, error: error)))
+        }
     }
 
     func sendRequest<T: Decodable>(
